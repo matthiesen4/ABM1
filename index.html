@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Resilienz-Simulator</title>
+    <style>
+        :root {
+            --bg-color: #f0f2f5; --primary: #2c3e50; 
+            --gesund: #3498db; --infiziert: #e74c3c; --immun: #2ecc71;
+        }
+        body { font-family: 'Segoe UI', sans-serif; background: var(--bg-color); margin: 0; padding: 20px; display: flex; flex-direction: column; align-items: center; }
+        .container { display: flex; gap: 20px; max-width: 1200px; width: 100%; }
+        .canvas-container { background: white; padding: 20px; border-radius: 12px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); flex: 2; }
+        canvas { background-color: #ffffff; border: 2px solid #bdc3c7; border-radius: 8px; }
+        .controls { background: white; padding: 20px; border-radius: 12px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); flex: 1; }
+        .dashboard { display: flex; justify-content: space-around; margin-bottom: 15px; padding: 15px; background: #f8f9fa; border-radius: 8px; }
+        .stat-box { text-align: center; font-weight: bold; font-size: 12px; }
+        .stat-box span { display: block; font-size: 24px; }
+        .control-group { margin-bottom: 15px; padding: 10px; background: #f1f3f5; border-radius: 8px; }
+        label { display: flex; justify-content: space-between; font-size: 13px; font-weight: bold; margin-bottom: 5px; color: var(--primary); }
+        input[type="range"] { width: 100%; accent-color: var(--primary); }
+        button { width: 100%; padding: 12px; margin-top: 10px; border: none; border-radius: 6px; font-weight: bold; cursor: pointer; transition: 0.2s; }
+        .btn-infect { background: var(--infiziert); color: white; }
+        .btn-reset { background: var(--primary); color: white; }
+        button:hover { opacity: 0.9; transform: scale(0.98); }
+        .legend { margin-top: 10px; font-size: 11px; color: #666; display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+    </style>
+</head>
+<body>
+
+    <h2 style="margin-top:0; color: #2c3e50;">Agentenbasiertes Schul-Modell</h2>
+
+    <div class="container">
+        <div class="canvas-container">
+            <div class="dashboard">
+                <div class="stat-box" style="color:var(--gesund)">Empfänglich (S)<span id="stat-gesund">0</span></div>
+                <div class="stat-box" style="color:var(--infiziert)">Infektiös (I)<span id="stat-infiziert">0</span></div>
+                <div class="stat-box" style="color:var(--immun)">Immun (R)<span id="stat-immun">0</span></div>
+            </div>
+            <canvas id="simCanvas" width="750" height="450"></canvas>
+            <div class="legend">
+                <div>🔵 Gesund (S)</div><div>🔴 Infiziert (I)</div>
+                <div>🟢 Immun (R)</div><div>⚪ Weißer Balken = Trägt Maske</div>
+            </div>
+        </div>
+
+        <div class="controls">
+            <div class="control-group">
+                <label>Impfquote (R-Startwert) <span id="vaxVal">30%</span></label>
+                <input type="range" id="vaxRate" min="0" max="100" value="30">
+            </div>
+            <div class="control-group">
+                <label>Maskenquote (Barriere) <span id="maskVal">0%</span></label>
+                <input type="range" id="maskRate" min="0" max="100" value="0">
+            </div>
+            <div class="control-group">
+                <label>Basis-Infektionsrisiko <span id="probVal">50%</span></label>
+                <input type="range" id="probRate" min="1" max="100" value="50">
+            </div>
+            <div class="control-group">
+                <label>Übertragungsradius <span id="radVal">15</span></label>
+                <input type="range" id="radRate" min="5" max="40" value="15">
+            </div>
+            
+            <div class="control-group" style="display:none;">
+                <input type="range" id="speedRate" min="0.1" max="1.5" value="0.5" step="0.1">
+            </div>
+
+            <button class="btn-infect" onclick="addInfection()">⚠️ Neue Störung (1 Infektion)</button>
+            <button class="btn-reset" onclick="resetSimulation()">🔄 Population neu verteilen</button>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('simCanvas');
+        const ctx = canvas.getContext('2d');
+        let agents = [];
+        let animationId;
+
+        const vaxSlider = document.getElementById('vaxRate');
+        const maskSlider = document.getElementById('maskRate');
+        const probSlider = document.getElementById('probRate');
+        const radSlider = document.getElementById('radRate');
+        const speedSlider = document.getElementById('speedRate'); // Interner Speed-Control
+
+        vaxSlider.oninput = () => document.getElementById('vaxVal').innerText = vaxSlider.value + "%";
+        maskSlider.oninput = () => document.getElementById('maskVal').innerText = maskSlider.value + "%";
+        probSlider.oninput = () => document.getElementById('probVal').innerText = probSlider.value + "%";
+        radSlider.oninput = () => document.getElementById('radVal').innerText = radSlider.value;
+
+        const walls = [
+            {x: 250, y: 0, w: 10, h: 180}, {x: 250, y: 250, w: 10, h: 200}, 
+            {x: 0, y: 220, w: 255, h: 10}, 
+            {x: 520, y: 0, w: 10, h: 180}, {x: 520, y: 250, w: 10, h: 200}
+        ];
+
+        class Agent {
+            constructor(x, y, isVaxed, wearsMask) {
+                this.x = x; this.y = y;
+                this.radius = 5;
+                this.state = isVaxed ? 2 : 0; 
+                this.hasMask = wearsMask;
+                let angle = Math.random() * Math.PI * 2;
+                let speed = parseFloat(speedSlider.value);
+                this.vx = Math.cos(angle) * speed;
+                this.vy = Math.sin(angle) * speed;
+                this.timer = 0;
+            }
+
+            update() {
+                let speed = parseFloat(speedSlider.value);
+                let currentVelocity = Math.sqrt(this.vx*this.vx + this.vy*this.vy);
+                if(currentVelocity > 0) {
+                    this.vx = (this.vx / currentVelocity) * speed;
+                    this.vy = (this.vy / currentVelocity) * speed;
+                }
+
+                let nextX = this.x + this.vx;
+                let nextY = this.y + this.vy;
+
+                walls.forEach(w => {
+                    if (nextX + this.radius > w.x && nextX - this.radius < w.x + w.w && this.y + this.radius > w.y && this.y - this.radius < w.y + w.h) this.vx *= -1;
+                    if (this.x + this.radius > w.x && this.x - this.radius < w.x + w.w && nextY + this.radius > w.y && nextY - this.radius < w.y + w.h) this.vy *= -1;
+                });
+
+                this.x += this.vx; this.y += this.vy;
+
+                if (this.x < 5 || this.x > canvas.width-5) this.vx *= -1;
+                if (this.y < 5 || this.y > canvas.height-5) this.vy *= -1;
+
+                if (this.state === 1) {
+                    this.timer++;
+                    if (this.timer > 800) this.state = 2; // Längere Krankheitsdauer für langsamere Simulation
+                }
+            }
+
+            draw() {
+                if (this.state === 1) { 
+                    ctx.beginPath(); ctx.arc(this.x, this.y, radSlider.value, 0, Math.PI*2);
+                    ctx.fillStyle = 'rgba(231, 76, 60, 0.1)'; ctx.fill(); ctx.closePath();
+                }
+                ctx.beginPath(); ctx.arc(this.x, this.y, this.radius, 0, Math.PI*2);
+                ctx.fillStyle = this.state === 0 ? '#3498db' : (this.state === 1 ? '#e74c3c' : '#2ecc71');
+                ctx.fill(); ctx.strokeStyle = "#333"; ctx.lineWidth = 1; ctx.stroke(); ctx.closePath();
+
+                if (this.hasMask) { 
+                    ctx.fillStyle = "white"; ctx.fillRect(this.x-3, this.y-1, 6, 2);
+                }
+            }
+        }
+
+        function checkInfections() {
+            let baseProb = probSlider.value / 100;
+            let rad = radSlider.value;
+
+            for (let i = 0; i < agents.length; i++) {
+                if (agents[i].state !== 1) continue;
+                for (let j = 0; j < agents.length; j++) {
+                    if (agents[j].state !== 0) continue;
+
+                    let dist = Math.hypot(agents[i].x - agents[j].x, agents[i].y - agents[j].y);
+                    if (dist < rad) {
+                        let actualProb = baseProb;
+                        if (agents[i].hasMask) actualProb *= 0.3; 
+                        if (agents[j].hasMask) actualProb *= 0.5; 
+                        
+                        if (Math.random() < actualProb) {
+                            agents[j].state = 1; agents[j].timer = 0;
+                        }
+                    }
+                }
+            }
+        }
+
+        function resetSimulation() {
+            cancelAnimationFrame(animationId);
+            agents = [];
+            let vaxRate = vaxSlider.value / 100;
+            let maskRate = maskSlider.value / 100;
+
+            for (let i = 0; i < 150; i++) {
+                let x = Math.random() * 740 + 5;
+                let y = Math.random() * 440 + 5;
+                
+                // Verhindert Spawnen in Wänden
+                let inWall = walls.some(w => x > w.x && x < w.x+w.w && y > w.y && y < w.y+w.h);
+                if(!inWall) {
+                    let isVaxed = Math.random() < vaxRate;
+                    let wearsMask = Math.random() < maskRate;
+                    agents.push(new Agent(x, y, isVaxed, wearsMask));
+                } else { i--; }
+            }
+            animate();
+        }
+
+        function addInfection() {
+            let suspects = agents.filter(a => a.state === 0);
+            if (suspects.length) suspects[Math.floor(Math.random()*suspects.length)].state = 1;
+        }
+
+        function animate() {
+            ctx.clearRect(0,0, canvas.width, canvas.height);
+            ctx.fillStyle = "#bdc3c7"; ctx.font = "14px Arial";
+            ctx.fillText("Klasse A", 50, 30); ctx.fillText("Klasse B", 50, 430);
+            ctx.fillText("Flur", 350, 220); ctx.fillText("Mensa / Aula", 620, 220);
+            
+            walls.forEach(w => { ctx.fillStyle = "#7f8c8d"; ctx.fillRect(w.x, w.y, w.w, w.h); });
+            
+            checkInfections();
+            agents.forEach(a => { a.update(); a.draw(); });
+            
+            document.getElementById('stat-gesund').innerText = agents.filter(a => a.state === 0).length;
+            document.getElementById('stat-infiziert').innerText = agents.filter(a => a.state === 1).length;
+            document.getElementById('stat-immun').innerText = agents.filter(a => a.state === 2).length;
+            
+            animationId = requestAnimationFrame(animate);
+        }
+
+        resetSimulation();
+    </script>
+</body>
+</html>
